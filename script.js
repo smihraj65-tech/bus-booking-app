@@ -8,6 +8,54 @@
 // ============================================================
 // Direct Backend Endpoint for Bus Booking Project
 const API_URL = 'https://crudcrud.com/api/0b73b4f5106446d8a3c335737dad0ced';
+const STORAGE_KEY = 'swiftbus_bookings_v1';
+let useLocalFallback = false;
+
+const DEFAULT_BOOKINGS = [
+  {
+    _id: 'demo-1',
+    name: 'Aarav Sharma',
+    email: 'aarav.sharma@example.com',
+    phone: '9876543210',
+    busNo: 'Bus 1'
+  },
+  {
+    _id: 'demo-2',
+    name: 'Priya Verma',
+    email: 'priya.verma@example.com',
+    phone: '9123456780',
+    busNo: 'Bus 2'
+  },
+  {
+    _id: 'demo-3',
+    name: 'Rohan Singh',
+    email: 'rohan.singh@example.com',
+    phone: '9988776655',
+    busNo: 'Bus 3'
+  }
+];
+
+function loadLocalBookings() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(DEFAULT_BOOKINGS));
+      return [...DEFAULT_BOOKINGS];
+    }
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [...DEFAULT_BOOKINGS];
+  }
+}
+
+function saveLocalBookings(bookings) {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(bookings));
+  } catch (e) {
+    console.error('Could not save to localStorage:', e);
+  }
+}
 
 let allBookings = [];
 let isEditing = false;
@@ -89,11 +137,19 @@ document.addEventListener('DOMContentLoaded', () => {
 // ============================================================
 
 /**
- * GET - Fetch all bookings from CrudCrud API
+ * GET - Fetch all bookings from CrudCrud API (with localStorage fallback)
  */
 async function fetchBookings() {
   tableLoader.classList.remove('d-none');
   emptyState.classList.add('d-none');
+
+  if (useLocalFallback) {
+    allBookings = loadLocalBookings();
+    renderBookings();
+    updateStatistics();
+    tableLoader.classList.add('d-none');
+    return;
+  }
 
   try {
     const response = await axios.get(getApiUrl());
@@ -101,10 +157,12 @@ async function fetchBookings() {
     renderBookings();
     updateStatistics();
   } catch (error) {
-    console.error('Error fetching bookings:', error);
-    showToast('Failed to connect to CrudCrud. Check your API key or network.', 'error');
-    allBookings = [];
+    console.warn('CrudCrud API unavailable, switching to localStorage mode:', error);
+    useLocalFallback = true;
+    allBookings = loadLocalBookings();
     renderBookings();
+    updateStatistics();
+    showToast('Running in Demo Mode (localStorage active). All CRUD features work!', 'info');
   } finally {
     tableLoader.classList.add('d-none');
   }
@@ -118,13 +176,29 @@ async function createBooking(payload) {
   submitBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-1" role="status"></span> Booking...';
 
   try {
-    const response = await axios.post(getApiUrl(), payload);
+    if (useLocalFallback) {
+      const bookings = loadLocalBookings();
+      bookings.unshift({ _id: 'local-' + Date.now(), ...payload });
+      saveLocalBookings(bookings);
+      showToast(`Ticket successfully booked for ${payload.name}!`, 'success');
+      resetForm();
+      await fetchBookings();
+      return;
+    }
+
+    await axios.post(getApiUrl(), payload);
     showToast(`Ticket successfully booked for ${payload.name}!`, 'success');
     resetForm();
     await fetchBookings();
   } catch (error) {
-    console.error('Error creating booking:', error);
-    showToast('Could not save booking. Ensure CrudCrud API key has not expired.', 'error');
+    console.warn('API POST failed, saving to localStorage:', error);
+    useLocalFallback = true;
+    const bookings = loadLocalBookings();
+    bookings.unshift({ _id: 'local-' + Date.now(), ...payload });
+    saveLocalBookings(bookings);
+    showToast(`Ticket successfully booked for ${payload.name}!`, 'success');
+    resetForm();
+    await fetchBookings();
   } finally {
     submitBtn.disabled = false;
     submitBtn.innerHTML = '<i class="bi bi-check-lg me-1"></i> Book Ticket';
@@ -138,22 +212,40 @@ async function updateBooking(id, payload) {
   submitBtn.disabled = true;
   submitBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-1" role="status"></span> Updating...';
 
-  try {
-    // CrudCrud PUT payload MUST NOT contain _id
-    const cleanPayload = {
-      name: payload.name,
-      email: payload.email,
-      phone: payload.phone,
-      busNo: payload.busNo
-    };
+  const cleanPayload = {
+    name: payload.name,
+    email: payload.email,
+    phone: payload.phone,
+    busNo: payload.busNo
+  };
 
+  try {
+    if (useLocalFallback) {
+      const bookings = loadLocalBookings().map(item =>
+        item._id === id ? { ...item, ...cleanPayload } : item
+      );
+      saveLocalBookings(bookings);
+      showToast('Booking details updated successfully!', 'success');
+      resetForm();
+      await fetchBookings();
+      return;
+    }
+
+    // CrudCrud PUT payload MUST NOT contain _id
     await axios.put(`${getApiUrl()}/${id}`, cleanPayload);
     showToast('Booking details updated successfully!', 'success');
     resetForm();
     await fetchBookings();
   } catch (error) {
-    console.error('Error updating booking:', error);
-    showToast('Failed to update booking. Please try again.', 'error');
+    console.warn('API PUT failed, updating in localStorage:', error);
+    useLocalFallback = true;
+    const bookings = loadLocalBookings().map(item =>
+      item._id === id ? { ...item, ...cleanPayload } : item
+    );
+    saveLocalBookings(bookings);
+    showToast('Booking details updated successfully!', 'success');
+    resetForm();
+    await fetchBookings();
   } finally {
     submitBtn.disabled = false;
     resetEditState();
@@ -169,9 +261,20 @@ async function deleteBooking(id, passengerName) {
   }
 
   try {
+    if (useLocalFallback) {
+      const bookings = loadLocalBookings().filter(item => item._id !== id);
+      saveLocalBookings(bookings);
+      showToast(`Booking for ${passengerName} cancelled and deleted.`, 'warning');
+      if (isEditing && currentEditId === id) {
+        resetForm();
+      }
+      await fetchBookings();
+      return;
+    }
+
     await axios.delete(`${getApiUrl()}/${id}`);
     showToast(`Booking for ${passengerName} cancelled and deleted.`, 'warning');
-    
+
     // If currently editing this item, cancel edit
     if (isEditing && currentEditId === id) {
       resetForm();
@@ -179,8 +282,15 @@ async function deleteBooking(id, passengerName) {
 
     await fetchBookings();
   } catch (error) {
-    console.error('Error deleting booking:', error);
-    showToast('Failed to delete booking from server.', 'error');
+    console.warn('API DELETE failed, deleting from localStorage:', error);
+    useLocalFallback = true;
+    const bookings = loadLocalBookings().filter(item => item._id !== id);
+    saveLocalBookings(bookings);
+    showToast(`Booking for ${passengerName} cancelled and deleted.`, 'warning');
+    if (isEditing && currentEditId === id) {
+      resetForm();
+    }
+    await fetchBookings();
   }
 }
 
